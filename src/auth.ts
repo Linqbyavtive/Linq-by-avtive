@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { createClient as createSupabaseServerClient } from "@/utils/supabase/server";
 import {
   getAuthSessionPayloadByUserId,
@@ -17,7 +18,7 @@ export type AppAuthSession = {
   };
 };
 
-export async function getServerAuthSession(): Promise<AppAuthSession | null> {
+export const getServerAuthSession = cache(async (): Promise<AppAuthSession | null> => {
   try {
     const supabase = await createSupabaseServerClient();
     const {
@@ -39,16 +40,16 @@ export async function getServerAuthSession(): Promise<AppAuthSession | null> {
       // Just-in-time provisioning: ensure Supabase user exists in internal auth_users & profiles
       const username = String(
         user.user_metadata?.username ||
-          user.user_metadata?.name ||
-          email.split("@")[0] ||
-          "user",
+        user.user_metadata?.name ||
+        email.split("@")[0] ||
+        "user",
       )
         .trim()
         .toLowerCase();
       const orgName = String(
         user.user_metadata?.organizationName ||
-          user.user_metadata?.organization_name ||
-          "",
+        user.user_metadata?.organization_name ||
+        "",
       ).trim();
 
       try {
@@ -84,7 +85,7 @@ export async function getServerAuthSession(): Promise<AppAuthSession | null> {
   } catch {
     return null;
   }
-}
+});
 
 // Backwards compatibility export for any legacy references
 export const neonAuth = {

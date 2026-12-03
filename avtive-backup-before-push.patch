@@ -1,0 +1,229 @@
+diff --git a/src/app/login/page.tsx b/src/app/login/page.tsx
+index eb6272e..2b011ff 100644
+--- a/src/app/login/page.tsx
++++ b/src/app/login/page.tsx
+@@ -5,6 +5,10 @@ import Link from "next/link";
+ import Image from "next/image";
+ import { useRouter } from "next/navigation";
+ import { authClient } from "@/lib/auth/client";
++import {
++  classifyLegacyMigrationFailure,
++  classifySupabaseError,
++} from "@/lib/auth/login-errors";
+ import { AlertCircle, Eye, EyeOff, Loader2, X } from "lucide-react";
+ 
+ export default function LoginPage() {
+@@ -63,59 +67,11 @@ export default function LoginPage() {
+     setPassword(nextValue);
+   };
+ 
+-  const classifySupabaseError = (errObj?: { message?: string; code?: string; status?: number }) => {
+-    const msg = errObj?.message?.toLowerCase() || "";
+-    const code = errObj?.code?.toLowerCase() || "";
+-    const status = errObj?.status;
+-
+-    if (code === "email_not_confirmed" || msg.includes("email not confirmed")) {
+-      return {
+-        type: "email_not_confirmed" as const,
+-        userMessage: "Your email address is not verified yet. Please check your inbox.",
+-      };
+-    }
+-    if (
+-      status === 429 ||
+-      code === "over_request_rate_limit" ||
+-      msg.includes("rate limit") ||
+-      msg.includes("too many requests")
+-    ) {
+-      return {
+-        type: "rate_limited" as const,
+-        userMessage: "Too many login attempts. Please wait a moment and try again.",
+-      };
+-    }
+-    if (
+-      (typeof status === "number" && status >= 500) ||
+-      msg.includes("fetch failed") ||
+-      msg.includes("network") ||
+-      msg.includes("failed to fetch") ||
+-      msg.includes("service unavailable")
+-    ) {
+-      return {
+-        type: "network_failure" as const,
+-        userMessage: "Authentication service is temporarily unavailable. Please check your connection and try again.",
+-      };
+-    }
+-    if (
+-      code === "invalid_credentials" ||
+-      status === 400 ||
+-      msg.includes("invalid login credentials") ||
+-      msg.includes("invalid credentials")
+-    ) {
+-      return {
+-        type: "invalid_credentials" as const,
+-        userMessage: "Incorrect email or password.",
+-      };
+-    }
+-
+-    return {
+-      type: "general" as const,
+-      userMessage: errObj?.message || "Incorrect email or password.",
+-    };
+-  };
+-
+-  const tryLegacyMigrationLogin = async (normalizedEmail: string, rawPassword: string) => {
++  const tryLegacyMigrationLogin = async (
++    normalizedEmail: string,
++    rawPassword: string,
++    fallbackMessage = "Incorrect email or password.",
++  ) => {
+     let migrationRes: Response;
+     try {
+       migrationRes = await fetch("/api/auth/migrate-legacy-login", {
+@@ -129,8 +85,13 @@ export default function LoginPage() {
+     }
+     const migrationPayload = await migrationRes.json().catch(() => ({}));
+     if (!migrationRes.ok || migrationPayload?.data?.canMigrate !== true) {
+-      if (migrationRes.status !== 401) {
+-        setError(String(migrationPayload?.error || "Authentication service is temporarily unavailable. Please try again shortly."));
++      const migrationFailure = classifyLegacyMigrationFailure(
++        migrationRes.status,
++        migrationPayload?.error,
++        fallbackMessage,
++      );
++      if (migrationFailure.handledAsError) {
++        setError(migrationFailure.userMessage);
+         return true;
+       }
+       return false;
+@@ -143,9 +104,11 @@ export default function LoginPage() {
+       password: rawPassword,
+     });
+     if (signInResult.error) {
++      const classifiedPostMigration = classifySupabaseError(signInResult.error);
+       setError(
+-        signInResult.error.message ||
+-        "Your account was migrated, but sign-in failed. Please try signing in again.",
++        classifiedPostMigration.type === "invalid_credentials"
++          ? "Your account was migrated, but sign-in failed. Please try signing in again."
++          : classifiedPostMigration.userMessage,
+       );
+       return true;
+     }
+@@ -191,22 +154,21 @@ export default function LoginPage() {
+         const result = await signInWithSupabase(normalizedEmail, rawPassword);
+         if (result?.error) {
+           const classified = classifySupabaseError(result.error);
+-          if (classified.type === "email_not_confirmed") {
+-            const migrated = await tryLegacyMigrationLogin(normalizedEmail, rawPassword);
+-            if (!migrated) setError(classified.userMessage);
+-            return;
+-          }
+-          if (classified.type === "rate_limited") {
+-            setError(classified.userMessage);
+-            return;
+-          }
+-          if (classified.type === "network_failure") {
+-            setError(classified.userMessage);
+-            return;
+-          }
+-          if (classified.type === "invalid_credentials") {
+-            const migrated = await tryLegacyMigrationLogin(normalizedEmail, rawPassword);
+-            if (!migrated) setError("Incorrect email, password, or verification code.");
++          if (classified.shouldAttemptLegacyMigration) {
++            const migrated = await tryLegacyMigrationLogin(
++              normalizedEmail,
++              rawPassword,
++              classified.type === "email_not_confirmed"
++                ? classified.userMessage
++                : "Incorrect email, password, or verification code.",
++            );
++            if (!migrated) {
++              setError(
++                classified.type === "email_not_confirmed"
++                  ? classified.userMessage
++                  : "Incorrect email, password, or verification code.",
++              );
++            }
+             return;
+           }
+           setError(classified.userMessage);
+@@ -223,21 +185,12 @@ export default function LoginPage() {
+       const result = await signInWithSupabase(normalizedEmail, rawPassword);
+       if (result?.error) {
+         const classified = classifySupabaseError(result.error);
+-        if (classified.type === "email_not_confirmed") {
+-          const migrated = await tryLegacyMigrationLogin(normalizedEmail, rawPassword);
+-          if (!migrated) setError(classified.userMessage);
+-          return;
+-        }
+-        if (classified.type === "rate_limited") {
+-          setError(classified.userMessage);
+-          return;
+-        }
+-        if (classified.type === "network_failure") {
+-          setError(classified.userMessage);
+-          return;
+-        }
+-        if (classified.type === "invalid_credentials") {
+-          const migrated = await tryLegacyMigrationLogin(normalizedEmail, rawPassword);
++        if (classified.shouldAttemptLegacyMigration) {
++          const migrated = await tryLegacyMigrationLogin(
++            normalizedEmail,
++            rawPassword,
++            classified.userMessage,
++          );
+           if (!migrated) setError(classified.userMessage);
+           return;
+         }
+diff --git a/src/lib/auth/client.ts b/src/lib/auth/client.ts
+index d7ff2cc..0921ff9 100644
+--- a/src/lib/auth/client.ts
++++ b/src/lib/auth/client.ts
+@@ -1,6 +1,9 @@
+ "use client";
+ 
+-import { createClient as createSupabaseBrowserClient } from "@/utils/supabase/client";
++import {
++  createClient as createSupabaseBrowserClient,
++  isSupabaseBrowserConfigured,
++} from "@/utils/supabase/client";
+ import { useEffect, useState } from "react";
+ import { clearInternalUserIdCache } from "./use-internal-user-id";
+ 
+@@ -9,6 +12,16 @@ export const supabase = createSupabaseBrowserClient();
+ export const authClient = {
+   signIn: {
+     email: async ({ email, password }: { email: string; password: string }) => {
++      if (!isSupabaseBrowserConfigured()) {
++        return {
++          data: null,
++          error: {
++            message: "Supabase public client environment variables are not configured.",
++            code: "config_mismatch",
++            status: 500,
++          },
++        };
++      }
+       const res = await supabase.auth.signInWithPassword({
+         email: email.trim().toLowerCase(),
+         password,
+diff --git a/src/utils/supabase/client.ts b/src/utils/supabase/client.ts
+index 7995f6b..9d7f4cd 100644
+--- a/src/utils/supabase/client.ts
++++ b/src/utils/supabase/client.ts
+@@ -1,4 +1,5 @@
+ import { createBrowserClient } from "@supabase/ssr";
++import { isSupabaseClientConfigValid } from "@/lib/auth/login-errors";
+ 
+ const supabaseUrl =
+   process.env.NEXT_PUBLIC_SUPABASE_URL ??
+@@ -11,6 +12,10 @@ const supabaseKey =
+   process.env.SUPABASE_ANON_KEY ??
+   "placeholder-anon-key";
+ 
++export function isSupabaseBrowserConfigured() {
++  return isSupabaseClientConfigValid(supabaseUrl, supabaseKey);
++}
++
+ export function createClient() {
+   return createBrowserClient(supabaseUrl, supabaseKey);
+ }

@@ -1,13 +1,27 @@
 "use client";
 
-import { createClient as createSupabaseBrowserClient } from "@/utils/supabase/client";
+import {
+  createClient as createSupabaseBrowserClient,
+  isSupabaseBrowserConfigured,
+} from "@/utils/supabase/client";
 import { useEffect, useState } from "react";
+import { clearInternalUserIdCache } from "./use-internal-user-id";
 
 export const supabase = createSupabaseBrowserClient();
 
 export const authClient = {
   signIn: {
     email: async ({ email, password }: { email: string; password: string }) => {
+      if (!isSupabaseBrowserConfigured()) {
+        return {
+          data: null,
+          error: {
+            message: "Supabase public client environment variables are not configured.",
+            code: "config_mismatch",
+            status: 500,
+          },
+        };
+      }
       const res = await supabase.auth.signInWithPassword({
         email: email.trim().toLowerCase(),
         password,
@@ -73,6 +87,7 @@ export const authClient = {
     },
   },
   signOut: async () => {
+    clearInternalUserIdCache();
     const res = await supabase.auth.signOut();
     return { error: res.error ? { message: res.error.message } : null };
   },
@@ -107,6 +122,7 @@ export const authClient = {
             },
           });
         } else {
+          clearInternalUserIdCache();
           setSession(null);
         }
         setIsPending(false);

@@ -1,7 +1,4 @@
-import {
-  neon,
-  type NeonQueryFunction,
-} from "@neondatabase/serverless";
+import { neon } from "@neondatabase/serverless";
 import { Pool, type QueryResultRow } from "pg";
 import { logger } from "@/lib/logger-server";
 
@@ -55,7 +52,7 @@ class PgClientAdapter implements UniversalSqlClient {
     this.pool = new Pool({
       connectionString: cleanConnStr,
       ssl: { rejectUnauthorized: false },
-      max: 10,
+      max: Number(process.env.DB_POOL_MAX || (process.env.VERCEL ? 2 : 10)),
     });
   }
 
