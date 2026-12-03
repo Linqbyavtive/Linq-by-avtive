@@ -1,4 +1,5 @@
 import { createBrowserClient } from "@supabase/ssr";
+import { isSupabaseClientConfigValid } from "@/lib/auth/login-errors";
 
 const supabaseUrl =
   process.env.NEXT_PUBLIC_SUPABASE_URL ??
@@ -10,6 +11,10 @@ const supabaseKey =
   process.env.SUPABASE_PUBLISHABLE_KEY ??
   process.env.SUPABASE_ANON_KEY ??
   "placeholder-anon-key";
+
+export function isSupabaseBrowserConfigured() {
+  return isSupabaseClientConfigValid(supabaseUrl, supabaseKey);
+}
 
 export function createClient() {
   return createBrowserClient(supabaseUrl, supabaseKey);
