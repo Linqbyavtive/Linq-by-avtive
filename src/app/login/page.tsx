@@ -85,6 +85,14 @@ export default function LoginPage() {
     }
     const migrationPayload = await migrationRes.json().catch(() => ({}));
     if (!migrationRes.ok || migrationPayload?.data?.canMigrate !== true) {
+      // 400 validation errors may include structured field messages
+      if (migrationRes.status === 400 && migrationPayload?.errors) {
+        const firstError = Object.values(migrationPayload.errors)[0];
+        if (firstError) {
+          setError(String(firstError));
+          return true;
+        }
+      }
       const migrationFailure = classifyLegacyMigrationFailure(
         migrationRes.status,
         migrationPayload?.error,

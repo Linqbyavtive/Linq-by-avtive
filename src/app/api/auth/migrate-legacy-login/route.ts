@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { verifyPassword, linkAuthUserToNeonAuthUser } from "@/lib/auth-db";
+import { verifyPassword, getAuthUserByEmail, linkAuthUserToNeonAuthUser } from "@/lib/auth-db";
 import { parseJsonBody } from "@/lib/middlewares/validateRequest";
 import { validateCsrfOrigin } from "@/lib/security/csrf";
-import { syncSupabaseAuthUser } from "@/utils/supabase/admin";
+import { syncSupabaseAuthUser, getSupabaseAdminClient } from "@/utils/supabase/admin";
 import { logger } from "@/lib/logger-server";
 
 const legacyLoginMigrationBodySchema = z.object({
@@ -29,7 +29,65 @@ export async function POST(req: Request) {
 
   const { email, password } = parsed.data;
 
-  // Stage 1: Legacy account lookup & password verification
+  // Pre-flight: ensure Supabase Admin client is configured before attempting sync.
+  const adminClient = getSupabaseAdminClient();
+  if (!adminClient) {
+    logger.error(
+      { stage: "supabase_admin_config", email },
+      "Supabase Admin client not configured; missing SUPABASE_SECRET_KEY or SUPABASE_SERVICE_ROLE_KEY.",
+    );
+    return NextResponse.json(
+      { error: "Authentication service is not configured. Please contact support." },
+      { status: 503 },
+    );
+  }
+
+  // Stage 1: Check if the legacy account exists at all (distinguishes "user not found" from "wrong password").
+  let legacyUser;
+  try {
+    legacyUser = await getAuthUserByEmail(email);
+  } catch (dbErr) {
+    logger.error(
+      {
+        stage: "legacy_user_lookup",
+        email,
+        dbResult: "error",
+        err: dbErr instanceof Error ? dbErr.message : String(dbErr),
+      },
+      "Database error during legacy user lookup",
+    );
+    return NextResponse.json(
+      { error: "Authentication service is temporarily unavailable. Please try again shortly." },
+      { status: 503 },
+    );
+  }
+
+  if (!legacyUser) {
+    logger.info(
+      {
+        stage: "legacy_user_lookup",
+        email,
+        legacyAccountFound: false,
+      },
+      "Legacy account not found for email",
+    );
+    return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
+  }
+
+  if (!legacyUser.password_hash) {
+    logger.info(
+      {
+        stage: "legacy_user_lookup",
+        email,
+        userId: legacyUser.user_id,
+        hasPasswordHash: false,
+      },
+      "Legacy account exists but has no password hash; cannot verify credentials",
+    );
+    return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
+  }
+
+  // Stage 2: Legacy password verification
   let user;
   try {
     user = await verifyPassword(email, password);
@@ -38,6 +96,7 @@ export async function POST(req: Request) {
       {
         stage: "legacy_password_verification",
         email,
+        userId: legacyUser.user_id,
         dbResult: "error",
         err: err instanceof Error ? err.message : String(err),
         stack: err instanceof Error ? err.stack : undefined,
@@ -55,7 +114,8 @@ export async function POST(req: Request) {
       {
         stage: "legacy_password_verification",
         email,
-        legacyAccountFound: false,
+        userId: legacyUser.user_id,
+        legacyAccountFound: true,
         legacyVerificationSucceeded: false,
       },
       "Legacy credential verification rejected invalid credentials",
@@ -74,7 +134,7 @@ export async function POST(req: Request) {
     "Legacy account credentials verified successfully in auth_users",
   );
 
-  // Stage 2: Supabase Auth synchronization via server Admin API
+  // Stage 3: Supabase Auth synchronization via server Admin API
   logger.info(
     {
       stage: "supabase_sync_attempt",
@@ -139,7 +199,7 @@ export async function POST(req: Request) {
     "Supabase Auth user synchronized successfully",
   );
 
-  // Stage 3: Link Supabase Auth user ID to local auth_users record
+  // Stage 4: Link Supabase Auth user ID to local auth_users record
   if (syncResult.userId) {
     try {
       await linkAuthUserToNeonAuthUser(syncResult.userId, email);
